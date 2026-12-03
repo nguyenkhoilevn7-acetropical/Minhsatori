@@ -13,8 +13,8 @@ android {
         applicationId = "vn.minhsatori.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 81
-        versionName = "0.4.64"
+        versionCode = 82
+        versionName = "0.4.65"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

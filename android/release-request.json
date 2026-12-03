@@ -1,10 +1,10 @@
 {
-  "purpose": "android-v2-consolidation-and-line-discount-20261128",
+  "purpose": "android-order-origin-customer-name-20261203",
   "package": "vn.minhsatori.app",
-  "version": "0.4.64",
-  "versionCode": 81,
+  "version": "0.4.65",
+  "versionCode": 82,
   "branch": "fix/android-invoice-notification-open-20261101",
-  "requestedOn": "2026-11-28",
+  "requestedOn": "2026-12-03",
   "sourcePRs": [
     240,
     241,
@@ -59,9 +59,11 @@
     440,
     441,
     443,
-    445
+    445,
+    446,
+    447
   ],
-  "scope": "Signed owner acceptance APK v0.4.64 build81 over v0.4.63 build80. Includes the previously requested per-line discount editor from PR #443 and the V2-only Gemini / expired-session routes from PR #445. Native Google owner verification, HTTPS origin/path restrictions, canonical unitPrice/listPrice payload, revision checks, VAT, shipping, invoice/payment/PDF APIs and ledger remain unchanged. No production invoice or payment is written during release acceptance.",
+  "scope": "Signed owner APK v0.4.65 build82 over v0.4.64 build81. Adds PR #447: the \"Đặt từ\" label and invoice detail show the invoice customer (owner-bound Khách cũ, e.g. Nhà Hàng Thạnh Phú) from the V2 order-origins feed (backend PR #446). Display only; ledger, payments, VAT, PDF and writers unchanged.",
   "notes": [
     "Owner explicitly requested Android in-app CRM (not another standalone admin website); existing backend /owner-v2 is reused.",
     "Use native Google Play Services ID-token sign-in for configured WEB OAuth audience; server determines immutable Google owner subject. Registered Android package/signing SHA-1 may need to be configured before physical-device acceptance.",
@@ -140,7 +142,8 @@
     "2026-11-25: Owner approved two-layer fix for #6016. Android layer only in this release; server-to-server Apps Script origins fallback (api/V2OrderOrigins.gs) still requires owner deployment (Render SATORI_V2_ORIGINS_SECRET + Apps Script properties/trigger). Same package, original pinned signer, never distribute debug APK.",
     "2026-11-25 21:20: Owner screenshots show #6013-#6016 all 'Chưa xác định' (all V2 UUID checkouts). Owner said 'Fix ngay': ship v0.4.63 build80 with silent V2 session renewal.",
     "2026-11-25: Trigger protected signed owner Android v0.4.63 build80 after PR #441 merge commit 9422c510 and green PR CI (Android Kotlin/unit, isolated emulator, screenshot). Require exact pinned release signer, package vn.minhsatori.app, version 0.4.63 code80, FCM public config and verified release report. No Apps Script deploy or live invoice writes; Samsung installation acceptance remains separate.",
-    "2026-11-28: Release identity synchronized to Gradle v0.4.64 build81; source includes merged V2 consolidation PR #445. CI must pass on this exact combined source before merge/signing. Preserve original pinned release certificate and package. Physical owner sign-in, Gemini and background push receipt still require Samsung acceptance; do not claim that an emulator proves live device acceptance."
+    "2026-11-28: Release identity synchronized to Gradle v0.4.64 build81; source includes merged V2 consolidation PR #445. CI must pass on this exact combined source before merge/signing. Preserve original pinned release certificate and package. Physical owner sign-in, Gemini and background push receipt still require Samsung acceptance; do not claim that an emulator proves live device acceptance.",
+    "2026-12-03: Owner explicitly requested merge and deploy of PR #446 (V2 backend, deployed to Render) and PR #447 (Android). PR #447 CI Android unit/build, emulator and screenshot PASS. Release v0.4.65 build82 with the original pinned signer, same package, in-place install; never distribute debug APK. No production invoice writes."
   ],
   "requiresFcm": true
 }
