@@ -290,4 +290,38 @@ class InvoiceOrderAccountSourceTest {
         val doc2 = JSONObject(doc.toString()).put("entries", JSONArray().put(noRequest))
         assertTrue(V2OrderOriginsClient.parse(doc2.toString())!!.isEmpty())
     }
+    @Test fun boundOldCustomerIsShownOnCardAndDetail() {
+        val invoice = bill(recipient = "Nhà Hàng Thạnh Phú")
+        val origin = v2(invoice, role = "retail").copy(accountName = "tô võ bích hằng",
+            customerName = "Nhà Hàng Thạnh Phú")
+        val display = InvoiceOrderAccountSource.resolve(invoice, ledger(invoice), listOf(origin))
+        assertTrue(display.verifiedLogin)
+        assertEquals("Đặt từ: tô võ bích hằng · Nhà Hàng Thạnh Phú · Khách Lẻ", display.card)
+        assertEquals("Nhà Hàng Thạnh Phú", display.customerName)
+        assertEquals("tô võ bích hằng", display.accountName)
+    }
+
+    @Test fun customerSameAsAccountOrMissingAddsNothing() {
+        val invoice = bill()
+        for (customer in listOf("", "  tài khoản a ", "TÀI KHOẢN  A", " x")) {
+            val display = InvoiceOrderAccountSource.resolve(invoice, ledger(invoice),
+                listOf(v2(invoice).copy(customerName = customer)))
+            assertEquals("Đặt từ: Tài khoản A · CTV", display.card)
+            assertEquals("", display.customerName)
+        }
+    }
+
+    @Test fun v2FeedParsesOptionalCustomerName() {
+        fun body(extra: JSONObject.() -> Unit) = JSONObject().put("ok", true).put("schemaVersion", 1)
+            .put("source", "satori-v2-postgresql-committed")
+            .put("entries", JSONArray().put(JSONObject().put("ledgerInvoiceId", "L1")
+                .put("invoiceNo", "6034").put("accountId", "a1").put("accountName", "tô võ bích hằng")
+                .put("accountRole", "retail").put("roleSource", "ORDER_SNAPSHOT")
+                .put("requestId", "r1").apply(extra))).toString()
+        assertEquals("Nhà Hàng Thạnh Phú", V2OrderOriginsClient.parse(
+            body { put("customerName", "Nhà Hàng Thạnh Phú") })!!.single().customerName)
+        assertEquals("", V2OrderOriginsClient.parse(body { })!!.single().customerName)
+        assertEquals("", V2OrderOriginsClient.parse(
+            body { put("customerName", "x".repeat(121)) })!!.single().customerName)
+    }
 }

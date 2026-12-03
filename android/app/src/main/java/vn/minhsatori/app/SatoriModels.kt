@@ -50,7 +50,9 @@ data class SatoriOrderOrigin(
     /** ORDER_SNAPSHOT = role captured at checkout; anything else = current profile. */
     val roleSource: String = "",
     /** Checkout request id; when present it must equal the bill's apiRequestId. */
-    val requestId: String = ""
+    val requestId: String = "",
+    /** Customer written on the invoice (owner-bound Khách cũ, e.g. a restaurant). Label only. */
+    val customerName: String = ""
 )
 
 data class SatoriLine(

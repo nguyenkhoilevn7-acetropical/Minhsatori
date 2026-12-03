@@ -48,7 +48,9 @@ object V2OrderOriginsClient {
             accountName = text(row, "accountName", 150) ?: return null,
             accountRole = text(row, "accountRole", 40) ?: return null,
             roleSource = text(row, "roleSource", 40).orEmpty(),
-            requestId = text(row, "requestId", 100) ?: return null
+            requestId = text(row, "requestId", 100) ?: return null,
+            // Optional: older servers omit it; a malformed value is dropped, never guessed.
+            customerName = text(row, "customerName", 120).orEmpty()
         )
     }
 

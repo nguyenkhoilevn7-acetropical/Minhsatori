@@ -44,7 +44,9 @@ internal object InvoiceOrderAccountSource {
         val accountRole: String = "",
         /** True when the role was captured at checkout; false = current profile. */
         val roleFromOrder: Boolean = false,
-        val creator: Creator = Creator.UNKNOWN
+        val creator: Creator = Creator.UNKNOWN,
+        /** Customer on the invoice when it differs from the ordering account (e.g. Nhà Hàng Thạnh Phú). */
+        val customerName: String = ""
     ) {
         /** Role line for the detail screen, explicit about where the role comes from. */
         val roleDetail: String get() =
@@ -58,6 +60,17 @@ internal object InvoiceOrderAccountSource {
         "agency" -> "Đại Lý"
         "collaborator" -> "CTV"
         else -> null
+    }
+
+    private fun key(value: String) =
+        java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFC)
+            .trim().replace(Regex("\\s+"), " ").lowercase()
+
+    /** Invoice customer, only when it is a different name from the ordering account. */
+    fun customerFor(origin: SatoriOrderOrigin): String {
+        val customer = origin.customerName
+        if (customer.isBlank() || customer != customer.trim() || customer.length > 120) return ""
+        return if (key(customer) == key(origin.accountName)) "" else customer
     }
 
     private val uuid = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
@@ -135,7 +148,9 @@ internal object InvoiceOrderAccountSource {
         if (origin.accountId.isBlank() || name.isBlank() || name != name.trim()) return unknown
         val accountRole = role(origin.accountRole) ?: return unknown
         val fromOrder = origin.roleSource == ROLE_FROM_ORDER
-        val card = "Đặt từ: $name · $accountRole" + if (fromOrder) "" else " (hồ sơ hiện tại)"
-        return Display(card, name, true, name, accountRole, fromOrder, Creator.V2_ACCOUNT)
+        val customer = customerFor(origin)
+        val card = "Đặt từ: $name" + (if (customer.isEmpty()) "" else " · $customer") +
+            " · $accountRole" + if (fromOrder) "" else " (hồ sơ hiện tại)"
+        return Display(card, name, true, name, accountRole, fromOrder, Creator.V2_ACCOUNT, customer)
     }
 }
