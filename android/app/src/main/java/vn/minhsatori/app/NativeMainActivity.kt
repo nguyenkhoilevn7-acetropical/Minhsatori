@@ -4611,6 +4611,9 @@ class NativeMainActivity : AppCompatActivity() {
         if (orderOrigin.verifiedLogin) {
             invoiceContact(orderingCard, R.drawable.ic_satori_users, "Tài khoản",
                 orderOrigin.accountName, brandGreen, brandPale)
+            if (orderOrigin.customerName.isNotEmpty())
+                invoiceContact(orderingCard, R.drawable.ic_satori_users, "Thuộc khách hàng",
+                    orderOrigin.customerName, brandGreen, brandPale)
             invoiceContact(orderingCard, R.drawable.ic_satori_users, "Vai trò",
                 orderOrigin.roleDetail, brandGreen, brandPale)
         } else {
