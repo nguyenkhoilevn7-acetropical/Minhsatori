@@ -22,6 +22,7 @@ export const originSql = `
 SELECT r.ledger_invoice_id AS "ledgerInvoiceId", r.ledger_invoice_no AS "invoiceNo",
  r.account_id::text AS "accountId", r.request_id::text AS "requestId",
  r.state, r.canonical_intent->>'requestId' AS "intentRequestId",
+ r.canonical_intent->'order'->>'name' AS "customerName",
  q.account_id::text AS "quoteAccountId", q.profile_id::text AS "quoteProfileId",
  p.account_id::text AS "profileAccountId",
  COALESCE(NULLIF(btrim(p.display_name),''), btrim(a.display_name)) AS "accountName",
@@ -69,7 +70,9 @@ export function verifiedOrderOrigins(rows){
   if(!roles.has(accountRole))continue;
   entries.push({ledgerInvoiceId:r.ledgerInvoiceId,invoiceNo:String(r.invoiceNo),
    accountId:r.accountId,accountName:r.accountName,accountRole,roleSource,
-   requestId:r.requestId});
+   requestId:r.requestId,
+   // Customer written on the invoice (owner-bound Khách cũ). Optional; label only.
+   ...(bounded(r.customerName,120)?{customerName:r.customerName}:{})});
  }
  return entries;
 }

@@ -24,7 +24,7 @@ const publicResult=row=>({
  * Never supply a browser/Gemini quote as the authoritative quote.
  */
 export async function reserveCanonicalCheckout(pool,{
- accountId,quoteId,requestId,expectedRevision,customerRef=null
+ accountId,quoteId,requestId,expectedRevision,customerRef=null,billingName=null
 },verifyLockedQuote){
  requireTrue(uuid(accountId)&&uuid(quoteId)&&uuid(requestId),'CHECKOUT_ID_INVALID');
  requireTrue(Number.isSafeInteger(expectedRevision)&&expectedRevision>=1,'CHECKOUT_REVISION_REQUIRED');
@@ -57,7 +57,7 @@ export async function reserveCanonicalCheckout(pool,{
   // approved policy BEFORE creating the immutable external-write intent.
   await verifyLockedQuote(client,q);
   const intent=prepareLedgerIntent({
-   requestId,expectedRevision,quote:q.payload,customerRef
+   requestId,expectedRevision,quote:q.payload,customerRef,billingName
   });
   const inserted=await client.query(
    'INSERT INTO satori_v2_order_requests '+
