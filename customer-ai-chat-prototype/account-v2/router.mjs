@@ -41,6 +41,7 @@ import {handleGrokFileHttp} from './grok-ledger-read.mjs';
 import {createOwnerWriteRelay} from './grok-owner-writes.mjs';
 import {ownerPushConfig,registerOwnerDevice,revokeOwnerDevice,ownerPushStatus,sendTestPush,
  createFcmSender,startOwnerPushRelay,kickOwnerPushRelay,verifyWakeRequest} from './owner-push.mjs';
+import {boundLegacyBillingName} from './legacy-billing-name.mjs';
 import {reserveCanonicalCheckout,dispatchCanonicalCheckout,
  reconcileCanonicalCheckout} from './canonical-checkout-journal.mjs';
 import {CrmError,registrationSave,registrationRead,adminCustomerList,adminCreateLead,
@@ -1271,9 +1272,12 @@ export async function handleAccountV2(req,res,pathname){
     'CANONICAL_LEDGER_UNAVAILABLE',503);
    let receipt;
    try{
+    // Owner-bound old customer (Khách cũ) owns the invoice, e.g. an account
+    // bound to "Nhà Hàng Thạnh Phú" bills that restaurant, not the recipient.
+    const billingName=await boundLegacyBillingName(pool,actor.id);
     const reserved=await reserveCanonicalCheckout(pool,{
      accountId:actor.id,quoteId:input.quoteId,requestId:input.requestId,
-     expectedRevision:status.revision
+     expectedRevision:status.revision,billingName
     },(client,q)=>verifyLiveLockedQuote(client,actor,q));
     const key={accountId:actor.id,requestId:input.requestId};
     if(reserved.state==='COMMITTED'||reserved.state==='REJECTED')receipt=reserved;

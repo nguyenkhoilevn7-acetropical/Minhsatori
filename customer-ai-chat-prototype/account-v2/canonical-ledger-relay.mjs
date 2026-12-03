@@ -32,7 +32,11 @@ const sameIdentity=(a,b)=>{
  * assertCurrentQuote under the same transaction lock as it persists the request.
  * A Gemini model never supplies any field here.
  */
-export function prepareLedgerIntent({requestId,expectedRevision,quote,customerRef=null}){
+/** Same comparison key for "is this the same customer name" (case/space/Unicode form). */
+export function billingNameKey(value){
+ return String(value??'').normalize('NFC').replace(/\s+/g,' ').trim().toLocaleLowerCase('vi-VN');
+}
+export function prepareLedgerIntent({requestId,expectedRevision,quote,customerRef=null,billingName=null}){
  need(rid(requestId),'LEDGER_REQUEST_ID_INVALID');
  need(Number.isSafeInteger(expectedRevision)&&expectedRevision>=1,'LEDGER_REVISION_REQUIRED');
  // A CTV policy still yields ONE customer invoice. Internal margin stays in V2.
@@ -62,9 +66,23 @@ export function prepareLedgerIntent({requestId,expectedRevision,quote,customerRe
   'LEDGER_DELIVERY_INVALID');
  const note=quote.deliveryRequest?.deliveryNote??'';
  need(typeof note==='string'&&note.length<=300,'LEDGER_DELIVERY_NOTE_INVALID');
- const order={name:d.recipientName.trim(),phone:d.recipientPhone,
+ // billingName = the old customer the OWNER bound to this account (e.g. a
+ // restaurant). The invoice belongs to that customer; the person who receives
+ // the goods is kept in the delivery note so nothing is lost.
+ const recipient=d.recipientName.trim();
+ let customerName=recipient,deliveryNote=note;
+ if(billingName!=null){
+  need(typeof billingName==='string'&&billingName.trim().length>=2&&
+   billingName.trim().length<=120,'LEDGER_BILLING_NAME_INVALID');
+  customerName=billingName.trim().replace(/\s+/g,' ');
+  if(billingNameKey(customerName)!==billingNameKey(recipient)){
+   const withRecipient='Người nhận: '+recipient+(note.trim()?' · '+note:'');
+   if(withRecipient.length<=300)deliveryNote=withRecipient;
+  }
+ }
+ const order={name:customerName,phone:d.recipientPhone,
   location:d.address.trim(),items,shippingAmount:quote.shippingVnd,
-  vatAmount:quote.vatVnd,total:quote.totalVnd,deliveryNote:note};
+  vatAmount:quote.vatVnd,total:quote.totalVnd,deliveryNote};
  const payload={requestId,expectedRevision,order};
  if(customerRef!=null){
   need(customerRef&&
