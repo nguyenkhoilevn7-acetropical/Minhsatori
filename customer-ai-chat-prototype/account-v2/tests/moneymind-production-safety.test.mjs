@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const files=[
- ['account-v2/app.html','75230ca4','mm-bottom-nav'],
+ // Checkout distinguishes an unsent request, an uncertain write, and rejection.
+ ['account-v2/app.html','88f753c1','mm-bottom-nav'],
  ['admin.html','f050de35','mm-admin-bottom']
 ];
 const withoutUi25d=html=>html

@@ -2276,6 +2276,7 @@ function rememberDeliveryRequest(value){
  return true;
 }
 let lastQuote=null,lastTestRequestId=null,realTestEnabled=false,realCheckoutEnabled=false,lastSubmittedCartKey='';
+let checkoutSending=false;
 let deliverySelectionProfileId=null;
 let cartPricing=null,cartPricingKey='',cartPricingErrorKey='',cartPricingLoadingKey='',cartPricingEpoch=0;
 const money=n=>new Intl.NumberFormat('vi-VN').format(n||0)+'đ';
@@ -2615,6 +2616,7 @@ async function call(path,data,method='POST'){
   throw Error(controller?.signal.aborted?'NETWORK_TIMEOUT':'NETWORK_ERROR');
  }finally{if(timer!==null)clearTimeout(timer)}
  const result=await response.json().catch(()=>({error:'NETWORK_ERROR'}));
+ if(path==='/api/v2/confirm'&&response.status===409&&result.state==='REJECTED')return result;
  if(!response.ok)throw Error(result.error||'Lỗi kết nối');
  return result;
 }
@@ -3506,7 +3508,7 @@ function updateDeliveryGate(){
  syncDeliveryDialogGate();
  $('quote').disabled=!ready||writing||busy;
  const key=pricingContextKey();
- $('submitTestOrder').disabled=!ready||!cart.length||busy||writing||checkoutDeliveryEditing||checkoutAddressSaving||
+ $('submitTestOrder').disabled=!ready||!cart.length||busy||writing||checkoutSending||checkoutDeliveryEditing||checkoutAddressSaving||
   !key||cartPricingKey!==key||!cartPricing||
   key===lastSubmittedCartKey||(!PREVIEW&&!realTestEnabled&&!realCheckoutEnabled);
  return ready;
@@ -3890,7 +3892,8 @@ function invoiceCard(order,{historical=false}={}){
   verified?String(order.invoiceStatus||'Đã đối soát sổ thật'):
   syncPending?'Chưa xác minh dữ liệu mới nhất':
   order.state==='REJECTED'?'Bị từ chối':
-  ['UNCERTAIN','RELAY_PENDING'].includes(order.state)?'Đang đối soát':
+  order.state==='UNCERTAIN'?'Có thể đã ghi · cần đối soát':
+  order.state==='RELAY_PENDING'?'Chưa xác minh kết quả gửi':
   'Chưa phát hành hóa đơn';
  heading.append(node('span',status,'invoice-order-status'+(verified||historical?'':' is-pending')));
  card.append(heading);
@@ -3948,13 +3951,36 @@ function invoiceCard(order,{historical=false}={}){
    money(Number(historical?order.totalVnd:verified?order.receipt?.totalVnd:order.totalVnd)||0),
    'invoice-order-total'));
  footer.append(total);
+ if(!historical&&order.state==='PENDING_INTEGRATION'&&order.retryQuoteId&&realCheckoutEnabled){
+  const retry=node('button','Gửi lại cùng mã','invoice-order-open');
+  retry.type='button';
+  retry.onclick=async()=>{
+   if(retry.disabled||!confirm('Xác nhận gửi đơn này với cùng mã yêu cầu?'))return;
+   retry.disabled=true;
+   try{
+    const result=await call('/api/v2/confirm',{quoteId:order.retryQuoteId,
+     requestId:order.requestId,confirmed:true});
+    toast(result.state==='COMMITTED'?'Đã ghi hóa đơn #'+result.invoiceNo:result.message);
+    await loadOrders();
+   }catch(e){toast(e.message)}finally{retry.disabled=false}
+  };
+  footer.append(retry);
+ }
  if(!historical&&['UNCERTAIN','RELAY_PENDING'].includes(order.state)&&realCheckoutEnabled){
   const reconcile=node('button','Đối soát','invoice-order-open');
   reconcile.type='button';
-  reconcile.onclick=async()=>{try{
-   await call('/api/v2/orders/reconcile',{requestId:order.requestId});
-   await loadOrders();
-  }catch(e){toast(e.message)}};
+  reconcile.onclick=async()=>{
+   if(reconcile.disabled)return;
+   reconcile.disabled=true;
+   try{
+    const result=await call('/api/v2/orders/reconcile',{requestId:order.requestId});
+    if(result.state==='COMMITTED')toast('Đã xác minh hóa đơn #'+result.invoiceNo);
+    else if(result.ledgerLookup==='NOT_FOUND')
+     toast('Sổ chưa tìm thấy mã này. Gửi mã yêu cầu cho quản trị để xử lý.');
+    else toast('Chưa đọc được kết quả từ sổ Minh Satori.');
+    await loadOrders();
+   }catch(e){toast(e.message)}finally{reconcile.disabled=false}
+  };
   footer.append(reconcile);
  }
  if(verified&&order.receipt){
@@ -4362,7 +4388,7 @@ function renderTestInvoice(quote,result,live=false){
 // mandatory; it is not exposed as an extra screen/button to customers.
 $('submitTestOrder').onclick=async()=>{
  document.activeElement?.blur?.();
- if(busy||savingCart||!cart.length)return;
+ if(busy||savingCart||checkoutSending||!cart.length)return;
  if(checkoutDeliveryEditing||checkoutAddressSaving){toast('Lưu hoặc hủy chỉnh sửa địa chỉ trước khi gửi đơn.');return;}
  if(!requireDeliverySelection())return;
  if(!PREVIEW&&!realTestEnabled&&!realCheckoutEnabled){
@@ -4379,10 +4405,11 @@ $('submitTestOrder').onclick=async()=>{
  if(!confirm(live?'Xác nhận gửi đơn hàng THẬT về Minh Satori? Đơn sẽ được ghi sổ và chuyển đến quản trị.':
   'Xác nhận Submit order THỬ? Không giao hàng, không thanh toán và không tạo hóa đơn thật.'))return;
  const priceShown=cartPricing;
+ checkoutSending=true;
  $('submitTestOrder').disabled=true;
  $('testOrderResult').textContent=live?'Đang kiểm tra giá và gửi đơn về sổ Minh Satori…':'Đang kiểm tra giá và lưu đơn thử…';
  try{
-  const q=lastQuote&&lastTestRequestId&&new Date(lastQuote.expiresAt).getTime()>Date.now()?
+  const q=lastQuote&&lastTestRequestId&&(live||new Date(lastQuote.expiresAt).getTime()>Date.now())?
    lastQuote:await call('/api/v2/quote',{profileId:$('profile').value,
     addressId:selectedDeliveryAddress().id,deliveryRequest:activeDeliveryRequest()});
   // Never submit silently after an admin price/policy change.
@@ -4401,8 +4428,11 @@ $('submitTestOrder').onclick=async()=>{
    await call('/api/v2/test-orders',{quoteId:q.quoteId,
     requestId:lastTestRequestId,confirmedTest:true});
   if(live&&result.state!=='COMMITTED'){
-   $('testOrderResult').textContent='⚠ Chưa xác minh được hóa đơn. KHÔNG đặt lại đơn mới. Mã yêu cầu: '+
-    lastTestRequestId+'. Hãy vào Lịch sử để kiểm tra hoặc liên hệ quản trị.';
+   if(result.state==='REJECTED'){
+    lastQuote=null;
+    lastTestRequestId=null;
+   }
+   $('testOrderResult').textContent=result.message+' Mã yêu cầu: '+result.requestId;
    await loadOrders();
    return;
   }
@@ -4423,7 +4453,7 @@ $('submitTestOrder').onclick=async()=>{
  }catch(e){
   $('testOrderResult').textContent=(live?'Chưa xác minh đơn thật: ':'Chưa lưu được đơn thử: ')+e.message+
    '. Không tạo yêu cầu mới khi chưa đối soát; hệ thống giữ nguyên mã chống trùng.';
- }finally{updateDeliveryGate()}
+ }finally{checkoutSending=false;updateDeliveryGate()}
 };
 async function addChatOrderReceipt(selection){
  if(!Array.isArray(selection))throw Error('CART_SUMMARY_INVALID');

@@ -21,6 +21,7 @@ function reportCheckout(requestId,stage,reason,diagnosticCode,upstreamCode){
  }));
 }
 const allowed=new Set(['PENDING_INTEGRATION','RELAY_PENDING','UNCERTAIN','COMMITTED','REJECTED']);
+const activeReconciliations=new Map();
 const publicResult=row=>({
  requestId:row.request_id,state:row.state,
  ...(row.state==='COMMITTED'?{invoiceNo:Number(row.ledger_invoice_no)}:{})
@@ -57,6 +58,16 @@ export async function reserveCanonicalCheckout(pool,{
     old.rows[0].request_id===requestId&&
     old.rows[0].canonical_intent?.requestId===requestId,
     'CHECKOUT_IDEMPOTENCY_CONFLICT');
+   if(old.rows[0].state==='PENDING_INTEGRATION'){
+    if(new Date(q.expires_at).getTime()<=Date.now()){
+     await client.query(
+      "UPDATE satori_v2_order_requests SET state='REJECTED',updated_at=now() "+
+      'WHERE account_id=$1 AND request_id=$2',[accountId,requestId]);
+     await client.query('COMMIT');
+     return {requestId,state:'REJECTED',alreadyReserved:true};
+    }
+    await verifyLockedQuote(client,q);
+   }
    await client.query('COMMIT');
    return {...publicResult(old.rows[0]),alreadyReserved:true};
   }
@@ -88,8 +99,8 @@ export async function reserveCanonicalCheckout(pool,{
 }
 
 /**
- * Claim is an atomic one-way transition: exactly one dispatcher may send
- * orders.create. A retry after crash never automatically sends it again.
+ * Only the holder of the atomic claim may send orders.create. Return the claim
+ * to pending only when the relay knows that it never reached the write.
  */
 export async function claimCanonicalCheckout(pool,{accountId,requestId}){
  requireTrue(uuid(accountId)&&uuid(requestId),'CHECKOUT_ID_INVALID');
@@ -135,6 +146,15 @@ async function setOutcome(pool,{accountId,requestId},result){
  return publicResult(await accountRequest(pool,{accountId,requestId}));
 }
 
+async function releaseUndispatchedCheckout(pool,{accountId,requestId}){
+ const released=await pool.query(
+  'UPDATE satori_v2_order_requests SET state=$3, submit_started_at=NULL, updated_at=now() '+
+  "WHERE account_id=$1 AND request_id=$2 AND state='RELAY_PENDING' "+
+  'RETURNING request_id,state,ledger_invoice_no',
+  [accountId,requestId,'PENDING_INTEGRATION']);
+ return publicResult(released.rows[0]??await accountRequest(pool,{accountId,requestId}));
+}
+
 /**
  * Single submission only. The result UNCERTAIN may mean the ledger COMMITTED
  * despite a lost HTTP reply. Only exact requestId readback may resolve it.
@@ -151,6 +171,7 @@ export async function dispatchCanonicalCheckout(pool,{accountId,requestId},{
  try{
   const result=await relay.submit(claimed.canonical_intent);
   if(result.state!=='COMMITTED')reportCheckout(requestId,'dispatch',result.reason,result.diagnosticCode,result.upstreamCode);
+  if(result.state==='PENDING_INTEGRATION')return await releaseUndispatchedCheckout(pool,current);
   return await setOutcome(pool,current,result);
  }catch(e){
   reportCheckout(requestId,'dispatch_exception',e?.code,e?.code,e?.upstreamCode);
@@ -164,6 +185,17 @@ export async function dispatchCanonicalCheckout(pool,{accountId,requestId},{
 export async function reconcileCanonicalCheckout(pool,{accountId,requestId},{
  env,fetcher
 }={}){
+ requireTrue(uuid(accountId)&&uuid(requestId),'CHECKOUT_ID_INVALID');
+ const key=accountId+':'+requestId;
+ const existing=activeReconciliations.get(key);
+ if(existing)return existing;
+ const pending=reconcileOnce(pool,{accountId,requestId},{env,fetcher});
+ activeReconciliations.set(key,pending);
+ try{return await pending}
+ finally{activeReconciliations.delete(key)}
+}
+
+async function reconcileOnce(pool,{accountId,requestId},{env,fetcher}){
  const current={accountId,requestId};
  const saved=await accountRequest(pool,current);
  if(saved.state==='COMMITTED'||saved.state==='REJECTED'||
@@ -174,9 +206,56 @@ export async function reconcileCanonicalCheckout(pool,{accountId,requestId},{
   const invoice=await relay.findIntent(saved.canonical_intent);
   if(invoice)return await setOutcome(pool,current,{state:'COMMITTED',invoice});
   reportCheckout(requestId,'reconcile','NO_CANONICAL_READBACK');
+  return {...publicResult(await accountRequest(pool,current)),ledgerLookup:'NOT_FOUND'};
  }catch(e){
   reportCheckout(requestId,'reconcile_exception',e?.code,e?.code,e?.upstreamCode);
   // A failed read is NOT proof that no canonical invoice exists.
  }
- return await setOutcome(pool,current,{state:'UNCERTAIN'});
+ return publicResult(await accountRequest(pool,current));
+}
+
+/**
+ * Operator-only recovery from the private service shell after explicit owner
+ * approval. Exact readback and the ledger lock protect this same request ID.
+ * Refresh only the ledger concurrency token, never the stored order or quote.
+ */
+export async function recoverCanonicalCheckout(pool,{
+ accountId,requestId,expectedTotal,confirmed
+},{env,fetcher}={}){
+ requireTrue(uuid(accountId)&&uuid(requestId)&&Number.isSafeInteger(expectedTotal)&&
+  expectedTotal>=0,'CHECKOUT_ID_INVALID');
+ requireTrue(confirmed===true,'CHECKOUT_CONFIRMATION_REQUIRED');
+ const relay=createV2CanonicalRelay({env,fetcher});
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const saved=await client.query(
+   'SELECT r.request_id,r.state,r.canonical_intent,r.ledger_invoice_no,a.access_status,'+
+   " r.submit_started_at < now() - interval '10 minutes' AS dispatch_elapsed "+
+   'FROM satori_v2_order_requests r JOIN satori_v2_accounts a ON a.id=r.account_id '+
+   'WHERE r.account_id=$1 AND r.request_id=$2 FOR UPDATE OF r FOR SHARE OF a',
+   [accountId,requestId]);
+  const row=saved.rows[0],intent=row?.canonical_intent;
+  requireTrue(intent?.requestId===requestId&&intent.order?.total===expectedTotal,
+   'CHECKOUT_RECOVERY_MISMATCH');
+  if(row.state==='COMMITTED'){
+   await client.query('COMMIT');
+   return publicResult(row);
+  }
+  requireTrue(['UNCERTAIN','RELAY_PENDING'].includes(row.state)&&
+   row.dispatch_elapsed===true&&row.access_status==='ACTIVE','CHECKOUT_RECOVERY_FORBIDDEN');
+
+  const exact=await relay.lookupIntent(intent);
+  const result=exact.invoice?{state:'COMMITTED',invoice:exact.invoice}:
+   await relay.submit({...intent,expectedRevision:exact.revision});
+  // A failure here may follow a successful canonical write. Keep the original
+  // journal state unless there is an exact receipt to attach.
+  const receipt=result.state==='COMMITTED'?
+   await setOutcome(client,{accountId,requestId},result):publicResult(row);
+  if(result.state!=='COMMITTED')
+   reportCheckout(requestId,'owner_recovery',result.reason,result.diagnosticCode,result.upstreamCode);
+  await client.query('COMMIT');
+  return receipt;
+ }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e}
+ finally{client.release()}
 }

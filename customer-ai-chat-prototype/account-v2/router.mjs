@@ -1058,6 +1058,8 @@ export async function handleAccountV2(req,res,pathname){
    const filters=invoiceOrderFilters(new URL(req.url,'https://v2.local').searchParams);
    const data=await pool.query(
     'SELECT r.id,r.request_id AS "requestId",r.state, '+
+    "CASE WHEN r.state='PENDING_INTEGRATION' AND r.canonical_intent IS NOT NULL "+
+    'THEN q.id ELSE NULL END AS "retryQuoteId", '+
     'r.ledger_invoice_id AS "ledgerId",r.ledger_invoice_total AS "ledgerTotal", '+
     'CASE WHEN r.state=$2 THEN r.ledger_invoice_no ELSE NULL END AS "invoiceNo", '+
     'q.created_at AS "orderedAt",q.payload->>\'invoiceMode\' AS "invoiceMode", '+
@@ -1298,6 +1300,7 @@ export async function handleAccountV2(req,res,pathname){
     ...(committed?{invoiceNo:receipt.invoiceNo}:{}),
     message:committed?'Đơn hàng đã ghi và đối soát với sổ Minh Satori.':
      receipt.state==='REJECTED'?'Đơn bị từ chối; vui lòng kiểm tra lại báo giá.':
+     receipt.state==='PENDING_INTEGRATION'?'Chưa gửi đơn đến sổ Minh Satori. Có thể thử lại với cùng mã yêu cầu.':
      'Chưa xác minh được hóa đơn. Không gửi đơn mới; hãy đối soát cùng mã yêu cầu.'
    });
    // Fast path only: the durable relay re-reads the signed ledger and sends
