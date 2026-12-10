@@ -154,3 +154,42 @@ test('HMAC writer is always distinct from catalogue reader and completely disabl
  assert.match(router,/reserveCanonicalCheckout/);
  assert.match(router,/reconcileCanonicalCheckout/);
 });
+
+test('transient signed read failure before and after create recovers with one write',async()=>{
+ const bot=fakeBot(),actions=[];
+ let reads=0;
+ const fetcher=async(url,options)=>{
+  const {action}=JSON.parse(options.body);
+  actions.push(action);
+  if(action==='orders.findByRequestId'&&++reads%2===1)throw Error('transient read outage');
+  return bot.fetcher(url,options);
+ };
+ const result=await createV2CanonicalRelay({env,fetcher}).submit(intent);
+ assert.equal(result.state,'COMMITTED');
+ assert.equal(bot.stats().writes,1);
+ assert.equal(actions.filter(action=>action==='orders.create').length,1);
+ assert.equal(reads,4);
+});
+test('persistent preflight read outage never dispatches a write',async()=>{
+ const actions=[];
+ const result=await createV2CanonicalRelay({env,fetcher:async(url,options)=>{
+  actions.push(JSON.parse(options.body).action);
+  throw Error('persistent read outage');
+ }}).submit(intent);
+ assert.equal(result.state,'UNCERTAIN');
+ assert.deepEqual(actions,['orders.findByRequestId','orders.findByRequestId']);
+});
+test('a failed create is never retried even if subsequent readback fails once',async()=>{
+ const bot=fakeBot({loseWrite:true}),actions=[];
+ let reads=0;
+ const fetcher=async(url,options)=>{
+  const {action}=JSON.parse(options.body);
+  actions.push(action);
+  if(action==='orders.findByRequestId'&&++reads===2)throw Error('read outage after write attempt');
+  return bot.fetcher(url,options);
+ };
+ const result=await createV2CanonicalRelay({env,fetcher}).submit(intent);
+ assert.equal(result.state,'UNCERTAIN');
+ assert.equal(result.diagnosticCode,'LEDGER_NETWORK_OR_TIMEOUT');
+ assert.equal(actions.filter(action=>action==='orders.create').length,1);
+});
