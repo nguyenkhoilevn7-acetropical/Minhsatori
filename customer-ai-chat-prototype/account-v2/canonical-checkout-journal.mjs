@@ -12,6 +12,14 @@ const uuid=v=>typeof v==='string'&&
  /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(v);
 const fail=code=>{const e=new Error(code);e.code=code;throw e};
 const requireTrue=(valid,code)=>{if(!valid)fail(code)};
+// Diagnostics are internal only: no customer data, prices, keys, URLs or stack traces.
+const codeOnly=value=>typeof value==='string'&&/^[A-Z][A-Z0-9_]{2,63}$/.test(value)?value:'UNKNOWN';
+function reportCheckout(requestId,stage,reason,diagnosticCode,upstreamCode){
+ console.warn('SATORI_CHECKOUT_DIAGNOSTIC',JSON.stringify({
+  requestId,stage,reason:codeOnly(reason),code:codeOnly(diagnosticCode),
+  upstreamCode:codeOnly(upstreamCode)
+ }));
+}
 const allowed=new Set(['PENDING_INTEGRATION','RELAY_PENDING','UNCERTAIN','COMMITTED','REJECTED']);
 const publicResult=row=>({
  requestId:row.request_id,state:row.state,
@@ -142,8 +150,10 @@ export async function dispatchCanonicalCheckout(pool,{accountId,requestId},{
  const relay=createV2CanonicalRelay({env,fetcher});
  try{
   const result=await relay.submit(claimed.canonical_intent);
+  if(result.state!=='COMMITTED')reportCheckout(requestId,'dispatch',result.reason,result.diagnosticCode,result.upstreamCode);
   return await setOutcome(pool,current,result);
- }catch{
+ }catch(e){
+  reportCheckout(requestId,'dispatch_exception',e?.code,e?.code,e?.upstreamCode);
   // Do not expose financial details or blindly retry writes after an exception.
   await setOutcome(pool,current,{state:'UNCERTAIN'});
   return {requestId,state:'UNCERTAIN'};
@@ -163,7 +173,9 @@ export async function reconcileCanonicalCheckout(pool,{accountId,requestId},{
  try{
   const invoice=await relay.findIntent(saved.canonical_intent);
   if(invoice)return await setOutcome(pool,current,{state:'COMMITTED',invoice});
- }catch{
+  reportCheckout(requestId,'reconcile','NO_CANONICAL_READBACK');
+ }catch(e){
+  reportCheckout(requestId,'reconcile_exception',e?.code,e?.code,e?.upstreamCode);
   // A failed read is NOT proof that no canonical invoice exists.
  }
  return await setOutcome(pool,current,{state:'UNCERTAIN'});
