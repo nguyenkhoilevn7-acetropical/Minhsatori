@@ -105,7 +105,7 @@ test('healthy signed create produces one exact canonical invoice and survives re
  assert.equal(result.invoice.invoiceNo,5980);
  assert.equal(bot.stats().writes,1);
  assert.deepEqual(bot.stats().actions,[
-  'orders.findByRequestId','system.status','orders.create','orders.findByRequestId']);
+  'orders.findByRequestId','orders.create','orders.findByRequestId']);
 });
 test('lost HTTP response AFTER canonical write reconciles via SAME requestId, no retry',async()=>{
  const bot=fakeBot({dropReply:true}),relay=createV2CanonicalRelay({env,fetcher:bot.fetcher});
@@ -170,13 +170,13 @@ test('transient signed read failure before and after create recovers with one wr
  assert.equal(actions.filter(action=>action==='orders.create').length,1);
  assert.equal(reads,4);
 });
-test('persistent preflight read outage never dispatches a write',async()=>{
+test('persistent preflight read outage leaves the request pending without dispatching a write',async()=>{
  const actions=[];
  const result=await createV2CanonicalRelay({env,fetcher:async(url,options)=>{
   actions.push(JSON.parse(options.body).action);
   throw Error('persistent read outage');
  }}).submit(intent);
- assert.equal(result.state,'UNCERTAIN');
+ assert.equal(result.state,'PENDING_INTEGRATION');
  assert.deepEqual(actions,['orders.findByRequestId','orders.findByRequestId']);
 });
 test('a failed create is never retried even if subsequent readback fails once',async()=>{

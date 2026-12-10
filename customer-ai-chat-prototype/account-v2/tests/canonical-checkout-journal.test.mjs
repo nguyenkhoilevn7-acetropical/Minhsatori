@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {prepareLedgerIntent} from '../canonical-ledger-relay.mjs';
 import {claimCanonicalCheckout,dispatchCanonicalCheckout,
- reconcileCanonicalCheckout,reserveCanonicalCheckout} from '../canonical-checkout-journal.mjs';
+ reconcileCanonicalCheckout,recoverCanonicalCheckout,reserveCanonicalCheckout} from '../canonical-checkout-journal.mjs';
 
 const accountId='11111111-1111-4111-8111-111111111111';
 const profileId='22222222-2222-4222-8222-222222222222';
@@ -37,6 +37,7 @@ function fakeStore(state='PENDING_INTEGRATION'){
   }
   if(sql.startsWith('UPDATE satori_v2_order_requests')&&
     sql.includes('SET state=$3')){
+   if(sql.includes('submit_started_at=NULL')&&row.state!=='RELAY_PENDING')return {rows:[]};
    if(!['RELAY_PENDING','UNCERTAIN'].includes(row.state))return {rows:[]};
    row.state=args[2];row.ledger_invoice_no=args[3];
    return {rows:[{...row}]};
@@ -49,7 +50,7 @@ function fakeStore(state='PENDING_INTEGRATION'){
   throw Error('unexpected fake SQL: '+sql.slice(0,75));
  }};
 }
-function fakeBot({throwOnWrite=false,alreadyCommitted=false}={}){
+function fakeBot({throwOnWrite=false,alreadyCommitted=false,revision=177}={}){
  let writes=0;
  let stored=alreadyCommitted?{
   id:'canonical-verified-id',invoiceNo:5990,...intent.order}:null;
@@ -67,7 +68,7 @@ function fakeBot({throwOnWrite=false,alreadyCommitted=false}={}){
    data={order:stored};
   }else throw Error('unexpected fake action');
   return {ok:true,text:async()=>JSON.stringify({ok:true,action:req.action,
-   revision:req.action==='orders.create'?178:177,data})};
+   revision:req.action==='orders.create'?revision+1:revision,data})};
  }};
 }
 
@@ -117,6 +118,67 @@ test('uncertain lost-response can be reconciled by exact requestId, zero new wri
  assert.equal(got.state,'COMMITTED');
  assert.equal(got.invoiceNo,5990);
  assert.equal(bot.stats().writes,0);
+});
+
+test('a known preflight outage can resume the same journal entry after a new confirmation',async()=>{
+ const pool=fakeStore(),bot=fakeBot();
+ const key={accountId,requestId};
+ const pending=await dispatchCanonicalCheckout(pool,key,{env,fetcher:async()=>{
+  return {ok:false,status:429};
+ }});
+ assert.equal(pending.state,'PENDING_INTEGRATION');
+ const lookup=await reconcileCanonicalCheckout(pool,key,{env,fetcher:bot.fetcher});
+ assert.equal(lookup.state,'PENDING_INTEGRATION');
+ assert.equal(bot.stats().writes,0);
+ const resumed=await dispatchCanonicalCheckout(pool,key,{env,fetcher:bot.fetcher});
+ assert.equal(resumed.state,'COMMITTED');
+ assert.equal(bot.stats().writes,1);
+});
+
+test('parallel reconcile clicks share one signed read and report an exact miss without writing',async()=>{
+ const pool=fakeStore('UNCERTAIN'),bot=fakeBot();
+ let reads=0;
+ const results=await Promise.all(Array.from({length:20},()=>reconcileCanonicalCheckout(
+  pool,{accountId,requestId},{env,fetcher:async(...args)=>{
+   reads++;
+   return bot.fetcher(...args);
+  }})));
+ assert.equal(reads,1);
+ assert.equal(bot.stats().writes,0);
+ assert.ok(results.every(result=>result.state==='UNCERTAIN'&&result.ledgerLookup==='NOT_FOUND'));
+});
+
+test('operator recovery preserves the intent and requires approval before a same-ID write',async()=>{
+ const pool=fakeStore('UNCERTAIN'),bot=fakeBot({revision:178});
+ pool.connect=async()=>({
+  release(){},
+  query(sql,args){
+   if(sql==='BEGIN'||sql==='COMMIT'||sql==='ROLLBACK')return {rows:[]};
+   if(sql.startsWith('SELECT r.request_id'))return {rows:[{
+    ...pool.row,access_status:'ACTIVE',dispatch_elapsed:true
+   }]};
+   return pool.query(sql,args);
+  }
+ });
+ const params={accountId,requestId,expectedTotal:intent.order.total};
+ const fetcher=async(url,options)=>{
+  const input=JSON.parse(options.body);
+  if(input.action==='orders.create'){
+   assert.equal(input.payload.expectedRevision,178);
+   assert.equal(input.payload.requestId,requestId);
+   assert.deepEqual(input.payload.order,intent.order);
+  }
+  return bot.fetcher(url,options);
+ };
+ await assert.rejects(()=>recoverCanonicalCheckout(pool,params,{env,fetcher}),
+  {code:'CHECKOUT_CONFIRMATION_REQUIRED'});
+ assert.equal(bot.stats().writes,0);
+ const approved={...params,confirmed:true};
+ const result=await recoverCanonicalCheckout(pool,approved,{env,fetcher});
+ assert.equal(result.state,'COMMITTED');
+ assert.equal(result.invoiceNo,5990);
+ assert.deepEqual(await recoverCanonicalCheckout(pool,approved,{env,fetcher}),result);
+ assert.equal(bot.stats().writes,1);
 });
 
 test('missing writer config fails before claim and never creates an invoice',async()=>{

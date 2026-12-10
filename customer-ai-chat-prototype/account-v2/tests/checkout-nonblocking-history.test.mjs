@@ -18,13 +18,14 @@ test('successful checkout completes on canonical COMMITTED response before refre
  assert.match(checkout,/void loadOrders\(\)\.catch/);
  assert.doesNotMatch(checkout,/\n\s*await loadOrders\(\);\s*\n\s*toast\(live\?/);
  assert.match(checkout,/toast\(live\?/);
- assert.match(checkout,/finally\{updateDeliveryGate\(\)\}/);
+ assert.match(checkout,/finally\{checkoutSending=false;updateDeliveryGate\(\)\}/);
  assert.doesNotThrow(()=>new vm.Script(script));
 });
 
 test('uncertain canonical result still requires manual reconciliation and never becomes success',()=>{
  assert.match(checkout,/if\(live&&result.state!=='COMMITTED'\)\{/);
- assert.match(checkout,/KHÔNG đặt lại đơn mới/);
+ assert.match(checkout,/if\(result.state==='REJECTED'\)\{\s*lastQuote=null;\s*lastTestRequestId=null;/);
+ assert.match(checkout,/result.message\+' Mã yêu cầu: '\+result.requestId/);
  assert.match(checkout,/await loadOrders\(\);\s*return;/);
  assert.match(checkout,/lastTestRequestId/);
 });

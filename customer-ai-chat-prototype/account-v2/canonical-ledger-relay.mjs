@@ -116,7 +116,7 @@ export function createV2CanonicalRelay({env={},fetcher,now=()=>Date.now(),
  generateNonce=()=>crypto.randomBytes(18).toString('hex')}={}){
  need(typeof fetcher==='function','LEDGER_FETCH_REQUIRED');
  async function send(action,payload,timeoutMs=10000){
-  need(['system.status','orders.findByRequestId','orders.create'].includes(action),
+  need(['orders.findByRequestId','orders.create'].includes(action),
    'LEDGER_ACTION_DENIED');
   const {endpoint,keyId,secret}=ledgerRelayConfig(env);
   const timestamp=now(),nonce=generateNonce();
@@ -128,11 +128,17 @@ export function createV2CanonicalRelay({env={},fetcher,now=()=>Date.now(),
    response=await fetcher(endpoint,{method:'POST',redirect:'follow',
     headers:{'content-type':'application/json'},signal:AbortSignal.timeout(timeoutMs),
     body:JSON.stringify({keyId,timestamp,nonce,action,payload,signature})});
-   if(!response?.ok)FAIL('LEDGER_NETWORK_OR_TIMEOUT');
-   raw=await response.text();
-   need(typeof raw==='string'&&raw.length<200_000,'LEDGER_RESPONSE_INVALID');
-   body=JSON.parse(raw);
   }catch{FAIL('LEDGER_NETWORK_OR_TIMEOUT')}
+  if(!response?.ok){
+   const status=response?.status;
+   if(Number.isInteger(status)&&status>=400&&status<=599)FAIL('LEDGER_HTTP_'+status);
+   FAIL('LEDGER_NETWORK_OR_TIMEOUT');
+  }
+  try{
+   raw=await response.text();
+  }catch{FAIL('LEDGER_NETWORK_OR_TIMEOUT')}
+  need(typeof raw==='string'&&raw.length<200_000,'LEDGER_RESPONSE_INVALID');
+  try{body=JSON.parse(raw)}catch{FAIL('LEDGER_NON_JSON_RESPONSE')}
   if(body?.ok!==true||body.action!==action){
    const code=String(body?.error?.code||'');
    if(code==='REVISION_CONFLICT')FAIL('LEDGER_REVISION_CONFLICT');
@@ -148,21 +154,22 @@ export function createV2CanonicalRelay({env={},fetcher,now=()=>Date.now(),
   return body;
  }
  // A bounded retry is safe for READS only. Never retry orders.create here.
- async function read(action,payload){
-  need(['system.status','orders.findByRequestId'].includes(action),'LEDGER_ACTION_DENIED');
-  try{return await send(action,payload,6000);}
+ async function lookupIntent(intent){
+  const action='orders.findByRequestId',payload={requestId:intent.requestId};
+  let found;
+  try{found=await send(action,payload,6000);}
   catch(e){
    if(e.code!=='LEDGER_NETWORK_OR_TIMEOUT')throw e;
-   return send(action,payload,4000);
+   found=await send(action,payload,4000);
   }
- }
- async function findIntent(intent){
-  const found=await read('orders.findByRequestId',{requestId:intent.requestId});
   const state=found?.data?.state;
-  if(state==='NOT_FOUND'&&found.data.found===false)return null;
+  if(state==='NOT_FOUND'&&found.data.found===false)return {invoice:null,revision:found.revision};
   if(state==='DELETED')FAIL('LEDGER_INVOICE_ALREADY_DELETED');
   need(state==='COMMITTED'&&found.data.found===true,'LEDGER_READBACK_INVALID');
-  return assertSameLedgerInvoice(intent,found.data.order);
+  return {invoice:assertSameLedgerInvoice(intent,found.data.order),revision:found.revision};
+ }
+ async function findIntent(intent){
+  return (await lookupIntent(intent)).invoice;
  }
  /**
   * Never issue a second orders.create automatically after a failed request.
@@ -172,18 +179,19 @@ export function createV2CanonicalRelay({env={},fetcher,now=()=>Date.now(),
   need(rid(intent?.requestId)&&Number.isSafeInteger(intent?.expectedRevision)&&
    intent.expectedRevision>=1&&intent.order,'LEDGER_INTENT_INVALID');
   // Reused requestId first verifies an existing canonical invoice, no write.
+  let preflight;
   try{
-   const existing=await findIntent(intent);
-   if(existing)return {state:'COMMITTED',duplicate:true,invoice:existing};
+   preflight=await lookupIntent(intent);
+   if(preflight.invoice)return {state:'COMMITTED',duplicate:true,invoice:preflight.invoice};
   }catch(e){
-   if(e.code==='LEDGER_NETWORK_OR_TIMEOUT')return {state:'UNCERTAIN',reason:'READBACK_UNAVAILABLE'};
+   if(e.code==='LEDGER_NETWORK_OR_TIMEOUT'||e.code==='LEDGER_NON_JSON_RESPONSE'||
+    /^LEDGER_HTTP_[45][0-9]{2}$/.test(e.code))
+    return {state:'PENDING_INTEGRATION',reason:'READBACK_UNAVAILABLE',diagnosticCode:e.code};
    throw e;
   }
-  // Expected revision protects against a stale V2 pricing/identity baseline.
-  let status;
-  try{status=await read('system.status',{});}
-  catch(e){return {state:'UNCERTAIN',reason:'LEDGER_STATUS_UNAVAILABLE',diagnosticCode:e.code,upstreamCode:e.upstreamCode}}
-  if(status.revision!==intent.expectedRevision)
+  // The exact lookup already returns the writer ledger's revision. GAS checks
+  // it again under the write lock, so a separate status call adds contention.
+  if(preflight.revision!==intent.expectedRevision)
    return {state:'REJECTED',reason:'LEDGER_REVISION_CONFLICT'};
   let created,writeFailure;
   try{created=await send('orders.create',intent);}
@@ -196,7 +204,8 @@ export function createV2CanonicalRelay({env={},fetcher,now=()=>Date.now(),
   }
   try{
    const exact=await findIntent(intent);
-   if(!exact)return {state:'UNCERTAIN',reason:'NO_CANONICAL_READBACK',diagnosticCode:writeFailure?.code,upstreamCode:writeFailure?.upstreamCode};
+   if(!exact)return {state:writeFailure?.code==='LEDGER_REVISION_CONFLICT'?'REJECTED':'UNCERTAIN',
+    reason:'NO_CANONICAL_READBACK',diagnosticCode:writeFailure?.code,upstreamCode:writeFailure?.upstreamCode};
    if(created?.data?.order){
     need(String(created.data.order.id)===String(exact.id)&&
      Number(created.data.order.invoiceNo)===exact.invoiceNo,'LEDGER_TWO_PROOFS_DISAGREE');
@@ -204,10 +213,11 @@ export function createV2CanonicalRelay({env={},fetcher,now=()=>Date.now(),
    return {state:'COMMITTED',duplicate:created?.data?.duplicate===true,
     invoice:exact};
   }catch(e){
-   if(['LEDGER_NETWORK_OR_TIMEOUT','LEDGER_READBACK_INVALID'].includes(e.code))
-    return {state:'UNCERTAIN',reason:'READBACK_UNAVAILABLE'};
+   if(['LEDGER_NETWORK_OR_TIMEOUT','LEDGER_READBACK_INVALID','LEDGER_NON_JSON_RESPONSE'].includes(e.code)||
+    /^LEDGER_HTTP_[45][0-9]{2}$/.test(e.code))
+    return {state:'UNCERTAIN',reason:'READBACK_UNAVAILABLE',diagnosticCode:e.code};
    throw e;
   }
  }
- return Object.freeze({submit,findIntent});
+ return Object.freeze({submit,findIntent,lookupIntent});
 }
