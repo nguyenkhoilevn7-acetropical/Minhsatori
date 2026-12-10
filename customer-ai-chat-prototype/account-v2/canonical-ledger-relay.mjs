@@ -115,7 +115,7 @@ export function ledgerRelayConfig(env){
 export function createV2CanonicalRelay({env={},fetcher,now=()=>Date.now(),
  generateNonce=()=>crypto.randomBytes(18).toString('hex')}={}){
  need(typeof fetcher==='function','LEDGER_FETCH_REQUIRED');
- async function send(action,payload){
+ async function send(action,payload,timeoutMs=10000){
   need(['system.status','orders.findByRequestId','orders.create'].includes(action),
    'LEDGER_ACTION_DENIED');
   const {endpoint,keyId,secret}=ledgerRelayConfig(env);
@@ -126,7 +126,7 @@ export function createV2CanonicalRelay({env={},fetcher,now=()=>Date.now(),
   let response,raw,body;
   try{
    response=await fetcher(endpoint,{method:'POST',redirect:'follow',
-    headers:{'content-type':'application/json'},signal:AbortSignal.timeout(10000),
+    headers:{'content-type':'application/json'},signal:AbortSignal.timeout(timeoutMs),
     body:JSON.stringify({keyId,timestamp,nonce,action,payload,signature})});
    if(!response?.ok)FAIL('LEDGER_NETWORK_OR_TIMEOUT');
    raw=await response.text();
@@ -138,13 +138,26 @@ export function createV2CanonicalRelay({env={},fetcher,now=()=>Date.now(),
    if(code==='REVISION_CONFLICT')FAIL('LEDGER_REVISION_CONFLICT');
    if(code==='REQUEST_ID_CONFLICT'||code==='REUSED_REQUEST_ID')
     FAIL('LEDGER_REQUEST_ID_CONFLICT');
-   FAIL('LEDGER_UPSTREAM_REJECTED');
+   const e=new Error('LEDGER_UPSTREAM_REJECTED');
+   e.code='LEDGER_UPSTREAM_REJECTED';
+   // Only machine-readable error categories; never log payloads, keys or raw bodies.
+   if(/^[A-Z][A-Z0-9_]{2,63}$/.test(code))e.upstreamCode=code;
+   throw e;
   }
   need(Number.isSafeInteger(body.revision)&&body.revision>=1,'LEDGER_RESPONSE_INVALID');
   return body;
  }
+ // A bounded retry is safe for READS only. Never retry orders.create here.
+ async function read(action,payload){
+  need(['system.status','orders.findByRequestId'].includes(action),'LEDGER_ACTION_DENIED');
+  try{return await send(action,payload,6000);}
+  catch(e){
+   if(e.code!=='LEDGER_NETWORK_OR_TIMEOUT')throw e;
+   return send(action,payload,4000);
+  }
+ }
  async function findIntent(intent){
-  const found=await send('orders.findByRequestId',{requestId:intent.requestId});
+  const found=await read('orders.findByRequestId',{requestId:intent.requestId});
   const state=found?.data?.state;
   if(state==='NOT_FOUND'&&found.data.found===false)return null;
   if(state==='DELETED')FAIL('LEDGER_INVOICE_ALREADY_DELETED');
@@ -168,21 +181,22 @@ export function createV2CanonicalRelay({env={},fetcher,now=()=>Date.now(),
   }
   // Expected revision protects against a stale V2 pricing/identity baseline.
   let status;
-  try{status=await send('system.status',{});}
-  catch{return {state:'UNCERTAIN',reason:'LEDGER_STATUS_UNAVAILABLE'}}
+  try{status=await read('system.status',{});}
+  catch(e){return {state:'UNCERTAIN',reason:'LEDGER_STATUS_UNAVAILABLE',diagnosticCode:e.code,upstreamCode:e.upstreamCode}}
   if(status.revision!==intent.expectedRevision)
    return {state:'REJECTED',reason:'LEDGER_REVISION_CONFLICT'};
-  let created;
+  let created,writeFailure;
   try{created=await send('orders.create',intent);}
   catch(e){
    // Even on a rejected/timeout response the server may already have written.
    // The only safe recovery is a read by the SAME immutable requestId.
    if(e.code==='LEDGER_REQUEST_ID_CONFLICT')throw e;
+   writeFailure=e;
    created=null;
   }
   try{
    const exact=await findIntent(intent);
-   if(!exact)return {state:'UNCERTAIN',reason:'NO_CANONICAL_READBACK'};
+   if(!exact)return {state:'UNCERTAIN',reason:'NO_CANONICAL_READBACK',diagnosticCode:writeFailure?.code,upstreamCode:writeFailure?.upstreamCode};
    if(created?.data?.order){
     need(String(created.data.order.id)===String(exact.id)&&
      Number(created.data.order.invoiceNo)===exact.invoiceNo,'LEDGER_TWO_PROOFS_DISAGREE');
