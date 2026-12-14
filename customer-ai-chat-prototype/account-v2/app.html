@@ -1248,8 +1248,10 @@ html[data-satori-layout="pearl"] .mm-bottom-tab.active{
 }
 html[data-satori-layout="pearl"] #s25-trigger.in-header{background:#fff!important;color:#43517a!important}
 @media(min-width:1000px) {
- html[data-satori-layout="pearl"] #drawer{
-   position:fixed;transform:none!important;left:max(17px,calc((100vw - 1510px)/2 + 20px));
+ html[data-satori-layout="pearl"] #drawer.drawer{
+   /* Override the slide-out drawer's right anchoring on Pearl desktop. */
+   position:fixed;transform:none!important;
+   left:max(17px,calc((100vw - 1510px)/2 + 20px))!important;right:auto!important;
    top:22px;bottom:22px;height:auto;width:235px!important;min-height:0;z-index:21;
    border-radius:25px!important;
  }
