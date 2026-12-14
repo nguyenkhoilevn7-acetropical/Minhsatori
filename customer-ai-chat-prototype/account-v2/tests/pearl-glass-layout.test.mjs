@@ -100,3 +100,9 @@ test('Gemini compact UI targets exact existing chat, invoices and address select
  assert.match(app,/id="invoiceApplyFilter"/);
  assert.match(app,/id="orderRows"/);
 });
+
+test('Pearl desktop docks navigation to the left of the catalogue',()=>{
+ const dock=app.match(/@media\(min-width:1000px\)\s*\{\s*html\[data-satori-layout="pearl"\] #drawer\.drawer\{([^}]+)\}/)?.[1]||'';
+ assert.match(dock,/left:max\(17px,calc\(\(100vw - 1510px\)\/2 \+ 20px\)\)!important/);
+ assert.match(dock,/right:auto!important/);
+});
