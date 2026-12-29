@@ -34,7 +34,7 @@ import {validateExactUnitPrice} from './unit-sale-price.mjs';
 import {readInvoiceFeePolicy,readEffectiveInvoiceFeePolicy,saveInvoiceFeePolicy,calculateInvoiceFees,
  saveCtvInvoiceFeeChoice,requireCtvChargeForAddress} from './invoice-fee-scopes.mjs';
 import {invoiceOrderFilters} from './invoice-order-filters.mjs';
-import {ledgerRelayConfig,createV2CanonicalRelay} from './canonical-ledger-relay.mjs';
+import {ledgerRelayConfig,createV2CanonicalRelay,checkoutLedgerRevision} from './canonical-ledger-relay.mjs';
 import {GROK_MCP_PREFIX,handleGrokMcpHttp} from './grok-mcp.mjs';
 import {GROK_FILE_PREFIX} from './grok-files.mjs';
 import {handleGrokFileHttp} from './grok-ledger-read.mjs';
@@ -1269,17 +1269,15 @@ export async function handleAccountV2(req,res,pathname){
    error(input.confirmed===true,'CHECKOUT_CONFIRMATION_REQUIRED',403);
    // The revision is obtained from the signed CANONICAL ledger, not a browser.
    // On an ambiguous write we reconcile by this exact requestId only.
-   const status=await readMinhSatori('system.status',{});
-   error(Number.isSafeInteger(status.revision)&&status.revision>=1,
-    'CANONICAL_LEDGER_UNAVAILABLE',503);
    let receipt;
    try{
+    const expectedRevision=await checkoutLedgerRevision(pool,{accountId:actor.id,quoteId:input.quoteId,requestId:input.requestId},readMinhSatori);
     // Owner-bound old customer (Khách cũ) owns the invoice, e.g. an account
     // bound to "Nhà Hàng Thạnh Phú" bills that restaurant, not the recipient.
     const billingName=await boundLegacyBillingName(pool,actor.id);
     const reserved=await reserveCanonicalCheckout(pool,{
      accountId:actor.id,quoteId:input.quoteId,requestId:input.requestId,
-     expectedRevision:status.revision,billingName
+     expectedRevision,billingName
     },(client,q)=>verifyLiveLockedQuote(client,actor,q));
     const key={accountId:actor.id,requestId:input.requestId};
     if(reserved.state==='COMMITTED'||reserved.state==='REJECTED')receipt=reserved;
@@ -1291,6 +1289,7 @@ export async function handleAccountV2(req,res,pathname){
      throw new ApiError(e.code,409);
     if(typeof e.code==='string'&&e.code.startsWith('LEDGER_'))
      throw new ApiError('CANONICAL_LEDGER_UNAVAILABLE',503);
+    console.warn('SATORI_CHECKOUT_UNEXPECTED', JSON.stringify({sqlState:/^[0-9A-Z]{5}$/.test(e?.code||'')?e.code:null}));
     throw e;
    }
    const committed=receipt.state==='COMMITTED';

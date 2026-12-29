@@ -15,7 +15,7 @@ export function readOnlyReady(){
  /^[A-Za-z0-9_-]{3,64}$/.test(String(process.env.SATORI_READ_KEY_ID||'')) &&
  String(process.env.SATORI_READ_HMAC_SECRET||'').length>=32;
 }
-export async function readMinhSatori(action,payload={}){
+export async function readMinhSatori(action,payload={}, {timeoutMs=8000}={}){
  if(!permitted.has(action)&&!ownerReads.has(action))throw Error('READ_ONLY_ACTION_DENIED');
  if(!readOnlyReady())throw Error('READ_ONLY_NOT_CONFIGURED');
  if(typeof payload!=='object'||!payload||Array.isArray(payload))throw Error('BAD_PAYLOAD');
@@ -78,7 +78,7 @@ export async function readMinhSatori(action,payload={}){
  const timestamp=Date.now(),nonce=crypto.randomBytes(18).toString('hex');
  const msg=[keyId,timestamp,nonce,action,JSON.stringify(safePayload)].join('\n');
  const signature=crypto.createHmac('sha256',secret).update(msg,'utf8').digest('hex');
- const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),Math.max(1000,Math.min(20000,timeoutMs)));
  try{
   const result=await fetch(String(process.env.SATORI_READ_ENDPOINT),{
    method:'POST',signal:controller.signal,headers:{'content-type':'application/json'},

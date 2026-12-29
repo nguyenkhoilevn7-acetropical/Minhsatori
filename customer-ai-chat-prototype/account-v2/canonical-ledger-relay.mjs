@@ -157,10 +157,10 @@ export function createV2CanonicalRelay({env={},fetcher,now=()=>Date.now(),
  async function lookupIntent(intent){
   const action='orders.findByRequestId',payload={requestId:intent.requestId};
   let found;
-  try{found=await send(action,payload,6000);}
+  try{found=await send(action,payload,12000);}
   catch(e){
    if(e.code!=='LEDGER_NETWORK_OR_TIMEOUT')throw e;
-   found=await send(action,payload,4000);
+   found=await send(action,payload,10000);
   }
   const state=found?.data?.state;
   if(state==='NOT_FOUND'&&found.data.found===false)return {invoice:null,revision:found.revision};
@@ -220,4 +220,35 @@ export function createV2CanonicalRelay({env={},fetcher,now=()=>Date.now(),
   }
  }
  return Object.freeze({submit,findIntent,lookupIntent});
+}
+
+/** Resolve a fresh revision for NEW requests only. Existing immutable requests
+ * must remain reconcilable even while the separate ledger status endpoint is
+ * unavailable. Only a signed read is retried, never an order write. */
+export async function checkoutLedgerRevision(pool,{accountId,quoteId,requestId},reader){
+ const prior=await pool.query(
+  'SELECT canonical_intent FROM satori_v2_order_requests WHERE account_id=$1 AND quote_id=$2 AND request_id=$3',
+  [accountId,quoteId,requestId]);
+ const saved=prior.rows[0]?.canonical_intent;
+ if(saved?.requestId===requestId&&Number.isSafeInteger(saved.expectedRevision)&&saved.expectedRevision>=1)
+  return saved.expectedRevision;
+ let lastError;
+ for(const timeoutMs of [8000,15000]){
+  try{
+   const status=await reader('system.status',{}, {timeoutMs});
+   need(Number.isSafeInteger(status?.revision)&&status.revision>=1,'LEDGER_STATUS_INVALID');
+   return status.revision;
+  }catch(e){
+   lastError=e;
+   const retryable=e?.name==='AbortError'||e instanceof TypeError||
+    ['READ_ONLY_UPSTREAM_ERROR','READ_ONLY_NON_JSON_RESPONSE'].includes(e?.message)||
+    /^READ_ONLY_UPSTREAM_HTTP_(429|5[0-9]{2})$/.test(e?.message||'');
+   if(!retryable)break;
+  }
+ }
+ const reason=lastError?.name==='AbortError'?'TIMEOUT':
+  ['READ_ONLY_UPSTREAM_ERROR','READ_ONLY_NON_JSON_RESPONSE','READ_ONLY_NOT_CONFIGURED','LEDGER_STATUS_INVALID'].includes(lastError?.message)?lastError.message:
+  /^READ_ONLY_UPSTREAM_HTTP_(429|5[0-9]{2})$/.test(lastError?.message||'')?lastError.message:'UNKNOWN';
+ console.warn('SATORI_CHECKOUT_REVISION_UNAVAILABLE',JSON.stringify({reason}));
+ FAIL('LEDGER_STATUS_UNAVAILABLE');
 }
