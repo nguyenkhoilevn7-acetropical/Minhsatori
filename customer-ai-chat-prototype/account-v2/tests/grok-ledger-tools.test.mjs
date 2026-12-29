@@ -72,7 +72,9 @@ function makeLedger(rows){
   if(o.pairGroupId)throw Object.assign(Error(),{code:'PAIRED_ORDER_LOCKED'});
   if(norm(o.name)!==norm(p.expectedName)||Number(o.total)!==p.expectedTotal)throw Object.assign(Error(),{code:'ORDER_CHANGED'});
   if(['Đã thanh toán','Đã TT Satori'].includes(o.status)||o.customerPaidAt)throw Object.assign(Error(),{code:'PAID_ORDER_PROTECTED'});
-  trash.unshift({order:o,deletedAt:NOW,expiresAt:NOW+30*86400000,apiDeleteRequestId:p.requestId});
+  // A deletion happens now, independently of the historical invoice fixture.
+  const deletedAt=Date.now();
+  trash.unshift({order:o,deletedAt,expiresAt:deletedAt+30*86400000,apiDeleteRequestId:p.requestId});
   rows.splice(rows.indexOf(o),1);
   return {modified:true,result:{deleted:true,id:o.id,invoiceNo:o.invoiceNo,restorable:true}};
  };

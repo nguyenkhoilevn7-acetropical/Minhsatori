@@ -75,7 +75,7 @@ test('only owner bindings for THIS account are read',async()=>{
 
 test('/api/v2/confirm passes the bound customer into the checkout',()=>{
  const router=readFileSync(new URL('../router.mjs',import.meta.url),'utf8');
- assert.match(router,/billingName=await boundLegacyBillingName\(pool,actor\.id\)[\s\S]{0,200}expectedRevision:status\.revision,billingName/);
+ assert.match(router,/billingName=await boundLegacyBillingName\(pool,actor\.id\)[\s\S]{0,200}expectedRevision,billingName/);
 });
 
 test('order origins carry the invoice customer name for the Android label',()=>{
